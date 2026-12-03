@@ -1,32 +1,104 @@
-import React, { useEffect, useState } from 'https://esm.sh/react@18.3.1';
-import { createRoot } from 'https://esm.sh/react-dom@18.3.1/client';
-
-const h = React.createElement;
+const root = document.getElementById('root');
+const state = { user: null, subjects: [], messages: [], users: [], selected: new Set(), target: '', error: '', busy: false };
+const h = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === 'className') node.className = value;
+    else if (key === 'onClick') node.addEventListener('click', value);
+    else if (key === 'onSubmit') node.addEventListener('submit', value);
+    else if (key === 'onChange') node.addEventListener('change', value);
+    else if (key === 'checked' || key === 'disabled' || key === 'required') node[key] = Boolean(value);
+    else if (value !== undefined && value !== null) node.setAttribute(key, value);
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+};
 async function api(url, options = {}) {
-  const response = await fetch(url, { credentials: 'same-origin', ...options, headers: { ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...options.headers } });
-  if (!response.ok) throw new Error(await response.text() || `Request failed (${response.status})`);
-  return response.status === 204 ? null : response.json();
+  const headers = new Headers(options.headers || {});
+  if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json');
+  const response = await fetch(url, { credentials: 'same-origin', ...options, headers });
+  if (!response.ok) {
+    const message = await response.text();
+    throw new Error(message || `Request failed (${response.status})`);
+  }
+  if (response.status === 204) return null;
+  const type = response.headers.get('content-type') || '';
+  return type.includes('application/json') ? response.json() : response.text();
 }
-function App() {
-  const [user, setUser] = useState(null), [subjects, setSubjects] = useState([]), [messages, setMessages] = useState([]), [draft, setDraft] = useState(''), [subjectTitle, setSubjectTitle] = useState(''), [error, setError] = useState(''), [users, setUsers] = useState([]), [username, setUsername] = useState(''), [password, setPassword] = useState(''), [selected, setSelected] = useState([]), [target, setTarget] = useState('');
-  async function refresh() { const data = await api('/api/room'); setSubjects(data.subjects); setMessages(data.messages); }
-  useEffect(() => { api('/api/me').then(setUser).catch(() => setUser(false)); }, []);
-  useEffect(() => { if (!user) return; refresh().catch(e => setError(e.message)); api('/api/users').then(setUsers).catch(() => {}); const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live`); ws.onmessage = () => refresh().catch(() => {}); return () => ws.close(); }, [user]);
-  async function run(fn) { setError(''); try { await fn(); } catch (e) { setError(e.message); } }
-  if (user === null) return h('main', null, 'Loading…');
-  if (!user) return h('main', { className: 'login' }, h('h1', null, 'Cooperation Room'), h('p', null, 'Sign in to enter the room.'), error && h('p', { className: 'error' }, error), h('form', { onSubmit: e => { e.preventDefault(); run(async () => { const result = await api('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) }); setUser(result.user); }); } }, h('label', null, 'Username', h('input', { value: username, onChange: e => setUsername(e.target.value), required: true, autoComplete: 'username' })), h('label', null, 'Password', h('input', { type: 'password', value: password, onChange: e => setPassword(e.target.value), required: true, autoComplete: 'current-password' })), h('button', null, 'Sign in')), h('small', null, 'First-time setup: set ADMIN_PASSWORD in Cloudflare, then open /api/bootstrap once.'));
-  async function createSubject(title) { const result = await api('/api/subjects', { method: 'POST', body: JSON.stringify({ title }) }); setSubjectTitle(''); await refresh(); return result.id; }
-  async function importCsv(file) { const text = await file.text(); await api('/api/subjects/import', { method: 'POST', body: JSON.stringify({ csv: text }) }); await refresh(); }
-  return h(React.Fragment, null,
-    h('header', null, h('b', null, 'Cooperation Room'), h('span', null, `Signed in as ${user.username}${user.is_admin ? ' · Admin' : ''}`), h('button', { className: 'quiet', onClick: () => run(async () => { await api('/api/logout', { method: 'POST', body: '{}' }); setUser(false); }) }, 'Sign out')),
-    error && h('div', { className: 'notice' }, error),
-    h('main', { className: 'columns' },
-      h('section', { className: 'panel board' }, h('div', { className: 'panel-title' }, h('h2', null, 'Subjects & points'), h('div', { className: 'csv' }, h('button', { onClick: () => { location.href = `/api/subjects.csv${selected.length ? `?ids=${selected.join(',')}` : ''}`; } }, `Download CSV${selected.length ? ` (${selected.length})` : ' (all)'}`), h('label', { className: 'button' }, 'Import CSV', h('input', { type: 'file', accept: '.csv,text/csv', hidden: true, onChange: e => e.target.files[0] && run(() => importCsv(e.target.files[0])) })))),
-        user.permissions.board_create !== false && h('form', { className: 'inline', onSubmit: e => { e.preventDefault(); run(() => createSubject(subjectTitle)); } }, h('input', { placeholder: 'New subject', value: subjectTitle, onChange: e => setSubjectTitle(e.target.value), required: true }), h('button', null, 'Add')),
-        subjects.map(s => h('article', { className: 'subject', key: s.id }, h('div', { className: 'subject-head' }, h('input', { type: 'checkbox', checked: selected.includes(s.id), onChange: e => setSelected(e.target.checked ? [...selected, s.id] : selected.filter(id => id !== s.id)), title: 'Select for CSV export' }), h('h3', null, s.title), user.permissions.board_delete !== false && h('button', { className: 'quiet danger-text', onClick: () => run(async () => { await api(`/api/subjects/${s.id}`, { method: 'DELETE' }); await refresh(); }) }, 'Delete')), (s.points || []).map(p => h('div', { className: 'point', key: p.id }, p.body, user.permissions.board_delete !== false && h('button', { className: 'quiet danger-text', onClick: () => run(async () => { await api(`/api/points/${p.id}`, { method: 'DELETE' }); await refresh(); }) }, '×'))), user.permissions.board_create !== false && h('form', { className: 'inline point-form', onSubmit: e => { e.preventDefault(); const input = e.currentTarget.elements.point; run(async () => { await api(`/api/subjects/${s.id}/points`, { method: 'POST', body: JSON.stringify({ body: input.value }) }); input.value = ''; await refresh(); }); } }, h('input', { name: 'point', placeholder: 'Add a point…', required: true }), h('button', null, '+')))),
-      h('section', { className: 'panel chat' }, h('div', { className: 'panel-title' }, h('h2', null, 'Room chat')), h('div', { className: 'messages' }, messages.map(m => h('article', { className: 'message', key: m.id }, h('b', null, m.username), h('p', null, m.body), m.image_url && h('img', { src: m.image_url, alt: 'Chat upload' }), h('div', { className: 'message-actions' }, h('select', { value: target, onChange: e => setTarget(e.target.value) }, h('option', { value: '' }, 'Choose subject…'), subjects.map(s => h('option', { value: s.id, key: s.id }, s.title))), h('button', { onClick: () => run(async () => { if (!target) throw new Error('Choose a subject first.'); await api(`/api/messages/${m.id}/attach`, { method: 'POST', body: JSON.stringify({ subject_id: target }) }); await refresh(); }) }, 'Add as point'), h('button', { onClick: () => run(async () => { await createSubject(m.body || 'Image comment'); }) }, 'New subject'))))),
-        h('form', { className: 'chat-form', onSubmit: e => { e.preventDefault(); const form = e.currentTarget; run(async () => { const fd = new FormData(form); await api('/api/messages', { method: 'POST', body: JSON.stringify({ body: fd.get('body') }) }); form.reset(); await refresh(); }); } }, h('textarea', { name: 'body', placeholder: 'Write a comment…', rows: 3 }), h('button', null, 'Send')),
-        h('form', { className: 'chat-form upload-form', onSubmit: e => { e.preventDefault(); const form = e.currentTarget; run(async () => { const fd = new FormData(form); await api('/api/images', { method: 'POST', body: fd }); form.reset(); await refresh(); }); } }, h('input', { type: 'file', name: 'image', accept: 'image/png,image/jpeg,image/gif,image/webp', required: true }), h('input', { name: 'caption', placeholder: 'Optional image comment' }), h('button', null, 'Upload image')))),
-      user.is_admin && h('section', { className: 'panel admin' }, h('h2', null, 'Account management'), h('form', { className: 'inline', onSubmit: e => { e.preventDefault(); const f = e.currentTarget; run(async () => { await api('/api/users', { method: 'POST', body: JSON.stringify({ username: f.username.value, password: f.password.value }) }); f.reset(); setUsers(await api('/api/users')); }); } }, h('input', { name: 'username', placeholder: 'New username', required: true }), h('input', { name: 'password', type: 'password', placeholder: 'Temporary password', minLength: 12, required: true }), h('button', null, 'Create account')), users.map(u => h('div', { className: 'user-row', key: u.id }, h('b', null, u.username), h('label', null, 'Board CRUD ', h('input', { type: 'checkbox', checked: u.permissions?.board_create !== false, onChange: e => run(async () => { await api(`/api/users/${u.id}/permissions`, { method: 'PATCH', body: JSON.stringify({ board: e.target.checked }) }); setUsers(await api('/api/users')); }) })), h('label', null, 'Chat ', h('input', { type: 'checkbox', checked: u.permissions?.chat_create !== false, onChange: e => run(async () => { await api(`/api/users/${u.id}/permissions`, { method: 'PATCH', body: JSON.stringify({ chat: e.target.checked }) }); setUsers(await api('/api/users')); }) }))))));
+function showError(error) { state.error = error?.message || String(error); render(); }
+async function run(action) {
+  if (state.busy) return;
+  state.busy = true; state.error = ''; render();
+  try { await action(); } catch (error) { state.error = error.message || 'Something went wrong.'; }
+  finally { state.busy = false; render(); }
 }
-createRoot(document.getElementById('root')).render(h(App));
+async function refresh() {
+  const data = await api('/api/room');
+  state.subjects = data.subjects || [];
+  state.messages = data.messages || [];
+}
+function input(attrs = {}) { return h('input', attrs); }
+function button(label, fn, className = '') { return h('button', { type: 'button', className, disabled: state.busy, onClick: fn }, label); }
+function renderLogin() {
+  const username = input({ name: 'username', placeholder: 'Username', autocomplete: 'username', required: true });
+  const password = input({ name: 'password', type: 'password', placeholder: 'Password', autocomplete: 'current-password', required: true });
+  const form = h('form', { onSubmit: event => { event.preventDefault(); run(async () => { const result = await api('/api/login', { method: 'POST', body: JSON.stringify({ username: username.value, password: password.value }) }); state.user = result.user; await refresh(); await loadAdminUsers(); render(); connectLive(); }); } },
+    h('label', {}, 'Username', username), h('label', {}, 'Password', password), h('button', { disabled: state.busy }, 'Sign in'));
+  root.replaceChildren(h('main', { className: 'login' }, h('h1', {}, 'Cooperation Room'), h('p', {}, 'Sign in to enter the room.'), state.error && h('p', { className: 'error' }, state.error), form,
+    h('small', {}, 'First-time setup: set ADMIN_PASSWORD in Cloudflare, then initialize the admin once using the documented /api/bootstrap endpoint.')));
+}
+function render() {
+  if (!root) return;
+  if (!state.user) return renderLogin();
+  const user = state.user;
+  const boardCanCreate = user.is_admin || user.permissions?.board_create !== false;
+  const boardCanDelete = user.is_admin || user.permissions?.board_delete !== false;
+  const chatCanCreate = user.is_admin || user.permissions?.chat_create !== false;
+  const board = h('section', { className: 'panel board' },
+    h('div', { className: 'panel-title' }, h('h2', {}, 'Subjects & points'),
+      h('div', { className: 'csv' },
+        button(`Download CSV${state.selected.size ? ` (${state.selected.size})` : ' (all)'}`, () => { location.href = `/api/subjects.csv${state.selected.size ? `?ids=${[...state.selected].join(',')}` : ''}`; }),
+        h('label', { className: 'button' }, 'Import CSV', input({ type: 'file', accept: '.csv,text/csv', onChange: event => { const file = event.target.files?.[0]; if (file) run(async () => { const csv = await file.text(); await api('/api/subjects/import', { method: 'POST', body: JSON.stringify({ csv }) }); await refresh(); }); event.target.value = ''; } })))),
+    boardCanCreate && h('form', { className: 'inline', onSubmit: event => { event.preventDefault(); const title = event.currentTarget.elements.title.value; run(async () => { await api('/api/subjects', { method: 'POST', body: JSON.stringify({ title }) }); await refresh(); }); } }, input({ name: 'title', placeholder: 'New subject', required: true }), h('button', { disabled: state.busy }, 'Add')),
+    state.subjects.map(subject => h('article', { className: 'subject' },
+      h('div', { className: 'subject-head' }, input({ type: 'checkbox', checked: state.selected.has(subject.id), title: 'Select for CSV export', onChange: event => { event.target.checked ? state.selected.add(subject.id) : state.selected.delete(subject.id); } }), h('h3', {}, subject.title), boardCanDelete && button('Delete', () => run(async () => { await api(`/api/subjects/${subject.id}`, { method: 'DELETE' }); state.selected.delete(subject.id); await refresh(); }), 'quiet danger-text')),
+      (subject.points || []).map(point => h('div', { className: 'point' }, point.body, boardCanDelete && button('×', () => run(async () => { await api(`/api/points/${point.id}`, { method: 'DELETE' }); await refresh(); }), 'quiet danger-text'))),
+      boardCanCreate && h('form', { className: 'inline point-form', onSubmit: event => { event.preventDefault(); const form = event.currentTarget; run(async () => { await api(`/api/subjects/${subject.id}/points`, { method: 'POST', body: JSON.stringify({ body: form.elements.point.value }) }); await refresh(); }); } }, input({ name: 'point', placeholder: 'Add a point…', required: true }), h('button', { disabled: state.busy }, '+')))));
+  const chat = h('section', { className: 'panel chat' }, h('div', { className: 'panel-title' }, h('h2', {}, 'Room chat')),
+    h('div', { className: 'messages' }, state.messages.map(message => h('article', { className: 'message' }, h('b', {}, message.username), h('p', {}, message.body), message.image_url && h('img', { src: message.image_url, alt: 'Chat upload' }),
+      h('div', { className: 'message-actions' }, h('select', { value: state.target, onChange: event => { state.target = event.target.value; } }, h('option', { value: '' }, 'Choose subject…'), state.subjects.map(subject => h('option', { value: subject.id }, subject.title))),
+        button('Add as point', () => run(async () => { if (!state.target) throw new Error('Choose a subject first.'); await api(`/api/messages/${message.id}/attach`, { method: 'POST', body: JSON.stringify({ subject_id: state.target }) }); await refresh(); })),
+        button('New subject', () => run(async () => { const title = message.body.trim() || 'Image comment'; await api('/api/subjects', { method: 'POST', body: JSON.stringify({ title }) }); await refresh(); }))))),
+    chatCanCreate && h('form', { className: 'chat-form', onSubmit: event => { event.preventDefault(); const form = event.currentTarget; run(async () => { await api('/api/messages', { method: 'POST', body: JSON.stringify({ body: form.elements.body.value }) }); form.reset(); await refresh(); }); } }, h('textarea', { name: 'body', placeholder: 'Write a comment…', rows: 3, required: true }), h('button', { disabled: state.busy }, 'Send')),
+    h('p', { className: 'muted' }, 'Image uploads are disabled until an R2 bucket is bound to this Worker.'));
+  const parts = [h('header', {}, h('b', {}, 'Cooperation Room'), h('span', {}, `Signed in as ${user.username}${user.is_admin ? ' · Admin' : ''}`), button('Sign out', () => run(async () => { await api('/api/logout', { method: 'POST', body: '{}' }); state.user = null; state.subjects = []; state.messages = []; render(); }), 'quiet'))];
+  if (state.error) parts.push(h('div', { className: 'notice' }, state.error));
+  parts.push(h('main', { className: 'columns' }, board, chat));
+  if (user.is_admin) parts.push(renderAdmin());
+  root.replaceChildren(...parts);
+}
+function renderAdmin() {
+  const username = input({ name: 'username', placeholder: 'New username', required: true });
+  const password = input({ name: 'password', type: 'password', placeholder: 'Temporary password (12+ characters)', minlength: '12', required: true });
+  return h('section', { className: 'panel admin' }, h('h2', {}, 'Account management'),
+    h('form', { className: 'inline', onSubmit: event => { event.preventDefault(); run(async () => { await api('/api/users', { method: 'POST', body: JSON.stringify({ username: username.value, password: password.value }) }); event.currentTarget.reset(); state.users = await api('/api/users'); }); } }, username, password, h('button', { disabled: state.busy }, 'Create account')),
+    state.users.map(account => h('div', { className: 'user-row' }, h('b', {}, account.username), h('label', {}, 'Board access ', input({ type: 'checkbox', checked: account.permissions?.board_create !== false, onChange: event => run(async () => { await api(`/api/users/${account.id}/permissions`, { method: 'PATCH', body: JSON.stringify({ board: event.target.checked }) }); state.users = await api('/api/users'); }) })), h('label', {}, 'Chat access ', input({ type: 'checkbox', checked: account.permissions?.chat_create !== false, onChange: event => run(async () => { await api(`/api/users/${account.id}/permissions`, { method: 'PATCH', body: JSON.stringify({ chat: event.target.checked }) }); state.users = await api('/api/users'); }) }))));
+}
+async function loadAdminUsers() { if (state.user?.is_admin) { try { state.users = await api('/api/users'); } catch { state.users = []; } } }
+let socket;
+function connectLive() {
+  try {
+    socket?.close();
+    socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live`);
+    socket.onmessage = async () => { try { await refresh(); render(); } catch (error) { showError(error); } };
+    socket.onclose = () => { if (state.user) setTimeout(connectLive, 4000); };
+  } catch (error) { console.warn('Live updates could not connect:', error); }
+}
+async function start() {
+  try { state.user = await api('/api/me'); await refresh(); await loadAdminUsers(); render(); connectLive(); }
+  catch { state.user = null; state.error = ''; render(); }
+}
+if (root) start().catch(error => { state.error = error.message; render(); });
