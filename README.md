@@ -4,44 +4,34 @@ A Cloudflare-hosted collaboration room for organizing discussion into subjects a
 
 ## Product requirements
 
-### Main workspace
+- A two-panel workspace: a live subject-and-points board on the left and chat with image uploads on the right.
+- Turn chat comments into new subjects or attach them to an existing subject.
+- Credential-protected access; administrators create accounts and manage permissions in a separate management area.
+- CRUD permissions for board and chat content, enforced by the server.
+- CSV import and download for all subjects or selected subjects.
+- Persistent database-backed users, permissions, subjects, points, and chat; uploaded images use object storage.
+- Deploy on Cloudflare Workers, with a browser JavaScript framework for the interactive UI.
 
-- The main panel is split into two side-by-side areas.
-- The **left panel** is a subject-and-points board. Members with permission can create, view, edit, and delete subjects and their points online.
-- The **right panel** is a chat. Members can send comments and upload images.
-- A member can turn a chat comment into a new subject, or attach it as a point/comment to a subject that already exists. The member chooses which action to take.
-- Changes to the board and chat should appear live for other room members without requiring a page refresh.
+## Deploy on Cloudflare
 
-### Accounts, administration, and permissions
+This starter uses Cloudflare Workers for the API/static app, D1 for relational data, a Durable Object for room WebSocket broadcasts, and R2 for chat images. It does not require an Express/Node server.
 
-- Visitors must sign in with credentials before entering a room.
-- An administrator signs in with an administrator password and manages accounts from a separate admin panel.
-- The administrator can create accounts with a username and password, and can manage their permissions.
-- Permissions control who can create, read, update, and delete content in the subject-and-points panel and chat panel. The UI should only offer actions the signed-in user is allowed to perform, and the server must enforce permissions as well.
+1. Install Node.js 20+ and run `npm install`.
+2. Create the D1 database: `npx wrangler d1 create cooperation-room`. Put the returned database ID in `wrangler.toml` in place of `REPLACE_WITH_D1_DATABASE_ID`.
+3. Create the R2 bucket: `npx wrangler r2 bucket create cooperation-room-images`.
+4. Apply the schema locally with `npm run db:local`; for the Cloudflare database run `npm run db:remote`.
+5. Set the first administrator password as a Worker secret: `npx wrangler secret put ADMIN_PASSWORD` (use a unique password with at least 12 characters).
+6. Run `npm run dev`, then initialize the admin once by POSTing `{}` to `/api/bootstrap` from the local origin. The bootstrap endpoint accepts the configured `ADMIN_PASSWORD` and only works before any user exists. The initial username is `admin`.
+7. Deploy with `npm run deploy`. Sign in as `admin` using the configured password and create user accounts from the admin panel.
 
-### CSV
+Check current Cloudflare plan limits and resource availability for your account before production use. Configure the D1 ID, create the R2 bucket, apply migrations, and set secrets before deploy.
 
-- The left panel provides CSV import and download.
-- Users with the relevant permission can export all subjects or select specific subjects to export.
-- Users with the relevant permission can import subjects and points from a CSV file.
-- Imports should validate the file and report errors before saving; CSV values must be safely escaped on export.
+## Current starter capabilities and limitations
 
-### Data and deployment
-
-- The application has a persistent database; room content, users, permissions, and chat messages must not depend on in-memory or local-disk storage.
-- The application should be deployable on Cloudflare's Workers free offering, subject to the current plan limits and required Cloudflare bindings.
-- The implementation should use a browser JavaScript framework for the interactive, live workspace.
-
-## Cloudflare implementation direction
-
-Use a Cloudflare Worker for the web application and API, a Durable Object per room for WebSocket connections and ordered live collaboration, D1 for persistent relational records, and R2 for uploaded chat images. Serve the browser application as static Worker assets. Store password hashes rather than plaintext passwords, protect state-changing requests, and check permissions on every server-side operation. Configure resource bindings and migration files with Wrangler; do not rely on a local filesystem or a traditional Node.js server.
-
-Before deploying, create the Cloudflare D1 database and R2 bucket, apply the D1 migrations, configure the Worker bindings and any secrets, and deploy with Wrangler. Verify current Cloudflare free-plan quotas for Workers, Durable Objects, D1, and R2 for the expected usage; quotas and feature availability can change.
-
-## Planned experience
-
-1. Sign in with an account created by the administrator.
-2. Join the collaboration room and work in the subject board and chat side by side.
-3. Create subjects and points, or promote a chat comment into a subject or attach it to an existing one.
-4. Collaborate live, upload chat images, and import/export all or selected subjects as CSV when permitted.
-5. Administrators manage accounts and per-panel CRUD permissions in a dedicated admin area.
+- Passwords are stored as PBKDF2 hashes; sessions use random, server-stored tokens in HttpOnly secure cookies.
+- Users can create subjects and points, send chat comments, promote comments to new subjects or existing subject points, upload images, and export/import CSV.
+- Changes are broadcast over a room Durable Object WebSocket. The browser UI uses React modules served from esm.sh; internet access to that CDN is needed unless React is bundled locally.
+- Admins can add users and set broad board/chat access. This is an MVP, not yet a full per-action permission editor. Subject and point edit operations and chat editing/deletion are not implemented yet; delete operations are available for the board.
+- CSV uses `subject,point` columns. Import creates missing subjects and appends points to matching subject names; export supports all or selected subjects.
+- The first admin bootstrap call must be sent from the same origin (the UI can be used after initialization). Do not expose the bootstrap password in client code or logs.
+- Review and test with your own Cloudflare account before sharing: configure R2/D1 IDs, exercise account creation, and validate your room's retention and plan quota needs.
