@@ -1,9 +1,9 @@
 const root = document.getElementById('root');
-const state = { user: null, subjects: [], messages: [], users: [], selected: new Set(), target: '', error: '', busy: false };
+const state = { user: null, subjects: [], messages: [], users: [], selected: new Set(), error: '', busy: false };
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs)) {
+  for (const [key, value] of Object.entries(attrs || {})) {
     if (key === 'className') node.className = value;
     else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2).toLowerCase(), value);
     else if (['checked', 'disabled', 'required'].includes(key)) node[key] = Boolean(value);
@@ -25,7 +25,12 @@ async function api(url, options = {}) {
   const headers = new Headers(options.headers || {});
   if (options.body && !(options.body instanceof FormData)) headers.set('Content-Type', 'application/json');
   const response = await fetch(url, { credentials: 'same-origin', ...options, headers });
-  if (!response.ok) throw new Error(await response.text() || `Request failed (${response.status})`);
+  if (!response.ok) {
+    const message = await response.text();
+    let detail = message;
+    try { detail = JSON.parse(message).error || message; } catch {}
+    throw new Error(detail || `Request failed (${response.status})`);
+  }
   if (response.status === 204) return null;
   return (response.headers.get('content-type') || '').includes('application/json') ? response.json() : response.text();
 }
@@ -46,8 +51,7 @@ async function run(action) {
 function renderLogin() {
   const username = makeInput({ name: 'username', placeholder: 'Username', autocomplete: 'username', required: true });
   const password = makeInput({ name: 'password', type: 'password', placeholder: 'Password', autocomplete: 'current-password', required: true });
-  const form = el('form', { className: 'login-form' });
-  form.append(el('label', {}, 'Username', username), el('label', {}, 'Password', password), el('button', { disabled: state.busy }, 'Sign in'));
+  const form = el('form', { className: 'login-form' }, el('label', {}, 'Username', username), el('label', {}, 'Password', password), el('button', { disabled: state.busy }, 'Sign in'));
   form.addEventListener('submit', event => {
     event.preventDefault();
     run(async () => {
@@ -61,13 +65,29 @@ function renderLogin() {
   });
   root.replaceChildren(el('main', { className: 'login' }, el('h1', {}, 'Cooperation Room'), el('p', {}, 'Sign in to enter the room.'), state.error && el('p', { className: 'error' }, state.error), form, el('small', {}, 'First-time setup: set ADMIN_PASSWORD in Cloudflare, then initialize the admin once using the documented /api/bootstrap endpoint.')));
 }
+async function downloadCsv() {
+  const ids = [...state.selected];
+  const url = `/api/subjects.csv${ids.length ? `?ids=${encodeURIComponent(ids.join(','))}` : ''}`;
+  const response = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'text/csv' } });
+  if (!response.ok) {
+    const message = await response.text();
+    let detail = message;
+    try { detail = JSON.parse(message).error || message; } catch {}
+    throw new Error(detail || `CSV export failed (${response.status})`);
+  }
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = el('a', { href: objectUrl, download: 'cooperation-room.csv' });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
 function renderBoard() {
   const section = el('section', { className: 'panel board' });
-  const heading = el('div', { className: 'panel-title' }, el('h2', {}, 'Subjects & points'));
+  const heading = el('div', { className: 'panel-title' }, el('h2', {}, 'Subjects & bullets'));
   const csv = el('div', { className: 'csv' });
-  csv.append(makeButton(`Download CSV${state.selected.size ? ` (${state.selected.size})` : ' (all)'}`, () => {
-    location.href = `/api/subjects.csv${state.selected.size ? `?ids=${[...state.selected].join(',')}` : ''}`;
-  }));
+  csv.append(makeButton(`Download CSV${state.selected.size ? ` (${state.selected.size})` : ' (all)'}`, () => run(downloadCsv)));
   const file = makeInput({ type: 'file', accept: '.csv,text/csv' });
   file.hidden = true;
   file.addEventListener('change', () => {
@@ -83,7 +103,7 @@ function renderBoard() {
   const canDelete = state.user.is_admin || state.user.permissions?.board_delete !== false;
   if (canCreate) {
     const title = makeInput({ name: 'title', placeholder: 'New subject', required: true });
-    const form = el('form', { className: 'inline' }, title, el('button', { disabled: state.busy }, 'Add'));
+    const form = el('form', { className: 'inline' }, title, el('button', { disabled: state.busy }, 'Add subject'));
     form.addEventListener('submit', event => {
       event.preventDefault();
       run(async () => { await api('/api/subjects', { method: 'POST', body: JSON.stringify({ title: title.value }) }); await refresh(); });
@@ -93,57 +113,84 @@ function renderBoard() {
 
   for (const subject of state.subjects) {
     const article = el('article', { className: 'subject' });
-    const checkbox = makeInput({ type: 'checkbox', title: 'Select for CSV export' });
+    const checkbox = makeInput({ type: 'checkbox', title: 'Select for CSV export', 'aria-label': `Select ${subject.title} for CSV export` });
     checkbox.checked = state.selected.has(subject.id);
     checkbox.addEventListener('change', () => checkbox.checked ? state.selected.add(subject.id) : state.selected.delete(subject.id));
     const subjectHead = el('div', { className: 'subject-head' }, checkbox, el('h3', {}, subject.title));
     if (canDelete) subjectHead.append(makeButton('Delete', () => run(async () => { await api(`/api/subjects/${subject.id}`, { method: 'DELETE' }); state.selected.delete(subject.id); await refresh(); }), 'quiet danger-text'));
     article.append(subjectHead);
-    for (const point of subject.points || []) {
-      const pointRow = el('div', { className: 'point' }, el('span', {}, point.body));
-      if (canDelete) pointRow.append(makeButton('×', () => run(async () => { await api(`/api/points/${point.id}`, { method: 'DELETE' }); await refresh(); }), 'quiet danger-text'));
-      article.append(pointRow);
+    for (const bullet of subject.points || []) {
+      const bulletRow = el('div', { className: 'point' }, el('span', {}, bullet.body));
+      if (canDelete) bulletRow.append(makeButton('×', () => run(async () => { await api(`/api/points/${bullet.id}`, { method: 'DELETE' }); await refresh(); }), 'quiet danger-text'));
+      article.append(bulletRow);
     }
     if (canCreate) {
-      const pointInput = makeInput({ name: 'point', placeholder: 'Add a point…', required: true });
-      const pointForm = el('form', { className: 'inline point-form' }, pointInput, el('button', { disabled: state.busy }, '+'));
-      pointForm.addEventListener('submit', event => {
+      const bulletInput = makeInput({ name: 'bullet', placeholder: 'Add a bullet…', required: true });
+      const bulletForm = el('form', { className: 'inline point-form' }, bulletInput, el('button', { disabled: state.busy }, 'Add bullet'));
+      bulletForm.addEventListener('submit', event => {
         event.preventDefault();
-        run(async () => { await api(`/api/subjects/${subject.id}/points`, { method: 'POST', body: JSON.stringify({ body: pointInput.value }) }); await refresh(); });
+        run(async () => { await api(`/api/subjects/${subject.id}/points`, { method: 'POST', body: JSON.stringify({ body: bulletInput.value }) }); await refresh(); });
       });
-      article.append(pointForm);
+      article.append(bulletForm);
     }
     section.append(article);
   }
   return section;
 }
+function openMessageMenu(message, x, y) {
+  document.querySelector('.message-menu-backdrop')?.remove();
+  const backdrop = el('div', { className: 'message-menu-backdrop', role: 'presentation' });
+  const menu = el('section', { className: 'message-menu', role: 'dialog', 'aria-label': 'Use chat message' });
+  const close = () => backdrop.remove();
+  const title = message.body.trim().slice(0, 72) || 'Image comment';
+  menu.append(el('h3', {}, 'Use this chat message'));
+  const createSubject = makeButton('Create a subject from this chat', () => {
+    close();
+    run(async () => {
+      await api('/api/subjects', { method: 'POST', body: JSON.stringify({ title }) });
+      await refresh();
+    });
+  });
+  menu.append(createSubject);
+  const subjectSelect = el('select', { 'aria-label': 'Subject to add this chat to' });
+  subjectSelect.append(el('option', { value: '' }, 'Choose a subject…'));
+  for (const subject of state.subjects) subjectSelect.append(el('option', { value: subject.id }, subject.title));
+  const addBullet = makeButton('Add chat as a bullet', () => {
+    if (!subjectSelect.value) {
+      subjectSelect.focus();
+      subjectSelect.classList.add('invalid');
+      return;
+    }
+    const subjectId = subjectSelect.value;
+    close();
+    run(async () => {
+      await api(`/api/messages/${message.id}/attach`, { method: 'POST', body: JSON.stringify({ subject_id: subjectId }) });
+      await refresh();
+    });
+  });
+  menu.append(subjectSelect, addBullet, makeButton('Cancel', close, 'quiet'));
+  backdrop.append(menu);
+  backdrop.addEventListener('click', event => { if (event.target === backdrop) close(); });
+  document.addEventListener('keydown', function onEscape(event) {
+    if (event.key === 'Escape') { close(); document.removeEventListener('keydown', onEscape); }
+  }, { once: true });
+  root.append(backdrop);
+  const left = Math.max(12, Math.min(x, innerWidth - 340));
+  const top = Math.max(12, Math.min(y, innerHeight - 300));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  subjectSelect.focus();
+}
 function renderChat() {
   const section = el('section', { className: 'panel chat' }, el('div', { className: 'panel-title' }, el('h2', {}, 'Room chat')));
   const messages = el('div', { className: 'messages' });
   for (const message of state.messages) {
-    const article = el('article', { className: 'message' }, el('b', {}, message.username), el('p', {}, message.body));
+    const article = el('article', { className: 'message', tabindex: '0' }, el('b', {}, message.username), el('p', {}, message.body));
     if (message.image_url) article.append(el('img', { src: message.image_url, alt: 'Chat upload' }));
-    const actions = el('div', { className: 'message-actions' });
-    const select = el('select', {});
-    select.append(el('option', { value: '' }, 'Choose subject…'));
-    for (const subject of state.subjects) {
-      const option = el('option', { value: subject.id }, subject.title);
-      option.selected = state.target === subject.id;
-      select.append(option);
-    }
-    select.addEventListener('change', () => { state.target = select.value; });
-    actions.append(select);
-    actions.append(makeButton('Add as point', () => run(async () => {
-      if (!state.target) throw new Error('Choose a subject first.');
-      await api(`/api/messages/${message.id}/attach`, { method: 'POST', body: JSON.stringify({ subject_id: state.target }) });
-      await refresh();
-    })));
-    actions.append(makeButton('New subject', () => run(async () => {
-      const title = message.body.trim() || 'Image comment';
-      await api('/api/subjects', { method: 'POST', body: JSON.stringify({ title }) });
-      await refresh();
-    })));
-    article.append(actions);
+    const open = event => openMessageMenu(message, event.clientX || Math.round(innerWidth / 2), event.clientY || Math.round(innerHeight / 2));
+    article.addEventListener('contextmenu', event => { event.preventDefault(); open(event); });
+    article.addEventListener('keydown', event => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); open(event); } });
+    article.append(makeButton('Actions', event => open(event), 'message-actions-trigger'));
     messages.append(article);
   }
   section.append(messages);
