@@ -1,5 +1,5 @@
 name = "cooperation-room"
-main = "src/worker.js"
+main = "src/index.js"
 compatibility_date = "2026-11-01"
 workers_dev = true
 
@@ -13,11 +13,6 @@ binding = "DB"
 database_name = "cooperation-room"
 database_id = "87cdb2f0-48e7-4acf-a186-5181cfeb8c87"
 migrations_dir = "migrations"
-
-
-#[[r2_buckets]]
-#binding = "IMAGES"
-#bucket_name = "cooperation-room-images"
 
 [[durable_objects.bindings]]
 name = "ROOMS"
