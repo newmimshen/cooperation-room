@@ -1,7 +1,4 @@
-/* Fix dynamic chat button state and make delete controls obvious, compact and accessible. */
-.chat-form button[type="submit"]:disabled{background:#aeb8b5;color:#fff;opacity:1;cursor:not-allowed}
-.icon-delete{width:30px;height:30px;min-width:30px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:#c83232;color:#fff;font-size:15px;line-height:1;box-shadow:none}
-.icon-delete:hover{background:#a91f1f}
-.icon-delete:focus-visible{outline:3px solid #ef9b9b;outline-offset:2px}
-.clear-chat-button{margin-left:auto}
-.panel-title{width:100%}
+/* Make the chat-clear control clearly visible while keeping it compact. */
+.clear-chat-button{margin-left:auto;width:32px;height:32px;min-width:32px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:#c83232;color:#fff;font-size:15px;line-height:1}
+.clear-chat-button:hover{background:#a91f1f}
+.clear-chat-button:disabled{opacity:.55}

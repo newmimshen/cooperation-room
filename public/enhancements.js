@@ -1,6 +1,6 @@
 (() => {
   const ACTIVE_TIMEOUT_MS = 60_000;
-  const HEARTBEAT_MS = 30_000;
+  const PRESENCE_POLL_MS = 30_000;
   const root = document.getElementById('root');
   let lastInteraction = Date.now();
   let presenceRequestPending = false;
@@ -11,14 +11,6 @@
     document.addEventListener(eventName, updateActivity, { passive: true });
   }
 
-  // Keep the Send button in sync with edits without forcing a full app render.
-  document.addEventListener('input', event => {
-    if (!(event.target instanceof HTMLTextAreaElement) || event.target.name !== 'body') return;
-    const submit = event.target.form?.querySelector('button[type="submit"]');
-    if (submit && !submit.disabled) submit.disabled = !event.target.value.trim();
-    else if (submit && event.target.value.trim()) submit.disabled = false;
-  });
-
   function renderPresence(users) {
     const panel = document.querySelector('.room-activity');
     if (!panel) return;
@@ -28,9 +20,9 @@
     if (key === renderedPresenceKey) return;
     renderedPresenceKey = key;
 
+    const fragment = document.createDocumentFragment();
     const heading = document.createElement('h3');
     heading.textContent = 'Active users in this room';
-    const fragment = document.createDocumentFragment();
     fragment.append(heading);
     if (!list.length) {
       const empty = document.createElement('p');
@@ -58,8 +50,8 @@
     panel.replaceChildren(fragment);
   }
 
-  async function sendPresence() {
-    if (document.hidden || !document.querySelector('.room-activity') || presenceRequestPending) return;
+  async function pollPresence() {
+    if (document.hidden || presenceRequestPending || !document.querySelector('.room-activity')) return;
     presenceRequestPending = true;
     try {
       await fetch('/api/presence', {
@@ -68,79 +60,70 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ active: Date.now() - lastInteraction < ACTIVE_TIMEOUT_MS })
       });
-    } catch {} finally {
-      presenceRequestPending = false;
-    }
-  }
-
-  async function loadPresence() {
-    if (document.hidden || !document.querySelector('.room-activity') || presenceRequestPending) return;
-    presenceRequestPending = true;
-    try {
       const response = await fetch('/api/presence', { credentials: 'same-origin', cache: 'no-store' });
       if (!response.ok) return;
       const data = await response.json();
       renderPresence(data.users);
-    } catch {} finally {
+    } catch {
+      // Presence is supplementary; network errors must not affect the room UI.
+    } finally {
       presenceRequestPending = false;
     }
   }
 
-  function iconButton(label, className) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = `icon-delete ${className}`;
-    button.setAttribute('aria-label', label);
-    button.title = label;
-    button.textContent = '🗑';
-    return button;
-  }
-
-  function enhanceDeleteButtons() {
-    document.querySelectorAll('.subject-head .danger-text, .point .danger-text').forEach(button => {
-      if (!button.classList.contains('icon-delete')) button.classList.add('icon-delete');
-      const label = button.closest('.subject-head') ? 'Delete subject' : 'Delete bullet';
-      if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
-      if (button.title !== label) button.title = label;
-      if (button.textContent !== '🗑') button.textContent = '🗑';
-    });
-
+  function addClearChatButton() {
     const title = document.querySelector('.panel.chat .panel-title');
     if (!title || title.querySelector('.clear-chat-button')) return;
-    const clear = iconButton('Delete all chat messages', 'clear-chat-button');
-    clear.addEventListener('click', async () => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'icon-delete clear-chat-button';
+    button.textContent = '🗑';
+    button.title = 'Delete all chat messages';
+    button.setAttribute('aria-label', 'Delete all chat messages');
+    button.addEventListener('click', async () => {
       if (!window.confirm('Delete all chat messages? Subjects and bullets will not be deleted. This cannot be undone.')) return;
-      clear.disabled = true;
+      button.disabled = true;
       try {
         const response = await fetch('/api/messages', { method: 'DELETE', credentials: 'same-origin' });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.error || `Could not clear chat (${response.status}).`);
         window.location.reload();
       } catch (error) {
-        clear.disabled = false;
+        button.disabled = false;
         window.alert(error.message || 'Could not clear chat.');
       }
     });
-    title.append(clear);
+    title.append(button);
   }
 
-  // Observe app rerenders to attach the chat clear button, but never poll
-  // presence from this callback. Presence rendering itself mutates this tree.
+  function styleBoardDeleteButtons() {
+    document.querySelectorAll('.subject-head .danger-text, .point .danger-text').forEach(button => {
+      if (!button.classList.contains('icon-delete')) button.classList.add('icon-delete');
+      const label = button.closest('.subject-head') ? 'Delete subject' : 'Delete bullet';
+      button.setAttribute('aria-label', label);
+      button.title = label;
+      button.textContent = '🗑';
+    });
+  }
+
+  function enhance() {
+    addClearChatButton();
+    styleBoardDeleteButtons();
+  }
+
+  // This observer only decorates newly rendered controls. It never makes
+  // network requests; presence is polled on one fixed, low-frequency timer.
   if (root) {
-    const observer = new MutationObserver(enhanceDeleteButtons);
+    const observer = new MutationObserver(enhance);
     observer.observe(root, { childList: true, subtree: true });
   }
-
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       updateActivity();
-      sendPresence();
-      loadPresence();
+      pollPresence();
     }
   });
-  setInterval(() => {
-    sendPresence();
-    loadPresence();
-  }, HEARTBEAT_MS);
-  enhanceDeleteButtons();
+  setInterval(pollPresence, PRESENCE_POLL_MS);
+  enhance();
+  pollPresence();
 })();
