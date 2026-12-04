@@ -5,6 +5,7 @@
   let lastInteraction = Date.now();
   let presenceRequestPending = false;
   let renderedPresenceKey = '';
+  let enhanceQueued = false;
 
   const updateActivity = () => { lastInteraction = Date.now(); };
   for (const eventName of ['pointerdown', 'keydown', 'touchstart', 'mousemove']) {
@@ -100,21 +101,29 @@
     document.querySelectorAll('.subject-head .danger-text, .point .danger-text').forEach(button => {
       if (!button.classList.contains('icon-delete')) button.classList.add('icon-delete');
       const label = button.closest('.subject-head') ? 'Delete subject' : 'Delete bullet';
-      button.setAttribute('aria-label', label);
-      button.title = label;
-      button.textContent = '🗑';
+      if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+      if (button.title !== label) button.title = label;
+      // Assigning textContent on every observer callback creates another DOM
+      // mutation. Only change it once, or the observer can spin indefinitely.
+      if (button.textContent !== '🗑') button.textContent = '🗑';
     });
   }
 
   function enhance() {
+    enhanceQueued = false;
     addClearChatButton();
     styleBoardDeleteButtons();
   }
+  function queueEnhance() {
+    if (enhanceQueued) return;
+    enhanceQueued = true;
+    requestAnimationFrame(enhance);
+  }
 
-  // This observer only decorates newly rendered controls. It never makes
-  // network requests; presence is polled on one fixed, low-frequency timer.
+  // Observer is deliberately idempotent and only handles DOM decoration.
+  // Network polling happens on the fixed timer below, never in this callback.
   if (root) {
-    const observer = new MutationObserver(enhance);
+    const observer = new MutationObserver(queueEnhance);
     observer.observe(root, { childList: true, subtree: true });
   }
   document.addEventListener('visibilitychange', () => {
