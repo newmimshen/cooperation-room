@@ -1,0 +1,11 @@
+/* Presence indicator colors and compact chat/board delete controls. */
+.room-activity{margin-top:20px;padding-top:16px;border-top:1px solid #e7ece9}
+.room-activity h3{font-size:1rem;margin:0 0 8px}
+.presence-user{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:7px 2px;border-bottom:1px solid #edf1ef}
+.presence-status{display:inline-flex;align-items:center;gap:6px;font-size:.84rem;font-weight:650}
+.presence-status:before{content:"";width:9px;height:9px;border-radius:50%;background:currentColor}
+.is-active{color:#16834b}.is-inactive{color:#c0392b}
+.icon-delete{width:30px;height:30px;min-width:30px;padding:0;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:#c83232;color:#fff;font-size:15px;line-height:1}
+.icon-delete:hover{background:#a91f1f}
+.clear-chat-button{margin-left:auto}
+.chat-form button[type="submit"]:disabled{background:#aeb8b5;color:#fff;opacity:1;cursor:not-allowed}

@@ -21,9 +21,6 @@ async function digest(value) {
     .map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-// Existing account hashes use 100,000 iterations. Some runtimes also support
-// newer hashes with 210,000 iterations, but Cloudflare Workers may reject that
-// count, so test each candidate independently and always try the legacy format.
 async function verifyPassword(password, storedHash) {
   try {
     const [saltText, hashText] = storedHash.split(':');
@@ -39,9 +36,7 @@ async function verifyPassword(password, storedHash) {
         let difference = 0;
         for (let index = 0; index < bits.length; index++) difference |= bits[index] ^ expected[index];
         if (difference === 0) return true;
-      } catch {
-        // Unsupported iteration counts should not prevent trying compatible hashes.
-      }
+      } catch {}
     }
   } catch {}
   return false;
@@ -60,6 +55,15 @@ async function sessionUser(request, env) {
 function rejectForeignOrigin(request) {
   const origin = request.headers.get('Origin');
   return origin && origin !== new URL(request.url).origin;
+}
+
+// Create on demand as well as shipping the migration. This avoids presence
+// silently failing on deployments where the D1 migration has not been applied.
+async function ensurePresenceTable(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS presence (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    last_seen INTEGER NOT NULL
+  )`).run();
 }
 
 async function handleExtraApi(request, env) {
@@ -81,14 +85,12 @@ async function handleExtraApi(request, env) {
       .map(byte => byte.toString(16).padStart(2, '0')).join('');
     await env.DB.prepare('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)')
       .bind(await digest(token), user.id, Date.now() + 7 * 86400000).run();
-    return json({
-      user: {
-        id: user.id,
-        username: user.username,
-        is_admin: !!user.is_admin,
-        permissions: JSON.parse(user.permissions || '{}')
-      }
-    }, 200, {
+    return json({ user: {
+      id: user.id,
+      username: user.username,
+      is_admin: !!user.is_admin,
+      permissions: JSON.parse(user.permissions || '{}')
+    } }, 200, {
       'set-cookie': `room_session=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=604800`
     });
   }
@@ -96,31 +98,32 @@ async function handleExtraApi(request, env) {
   const user = await sessionUser(request, env);
   if (!user) return json({ error: 'Sign in required.' }, 401);
 
-  if (url.pathname === '/api/presence' && request.method === 'GET') {
+  if (url.pathname === '/api/presence' && (request.method === 'GET' || request.method === 'POST')) {
+    await ensurePresenceTable(env.DB);
+    if (request.method === 'POST') {
+      let body;
+      try { body = await request.json(); }
+      catch { return json({ error: 'Invalid JSON request.' }, 400); }
+      if (body.active === true) {
+        await env.DB.prepare(`
+          INSERT INTO presence(user_id, last_seen) VALUES(?, ?)
+          ON CONFLICT(user_id) DO UPDATE SET last_seen = excluded.last_seen
+        `).bind(user.id, Date.now()).run();
+      }
+      return json({ ok: true });
+    }
+
     const result = await env.DB.prepare(`
       SELECT users.id, users.username, presence.last_seen
       FROM users LEFT JOIN presence ON presence.user_id = users.id
       ORDER BY users.username COLLATE NOCASE
     `).all();
-    const cutoff = Date.now() - 75000;
+    const cutoff = Date.now() - 75_000;
     return json({ users: result.results.map(row => ({
       id: row.id,
       username: row.username,
-      active: Number(row.last_seen) >= cutoff
+      active: row.last_seen !== null && Number(row.last_seen) >= cutoff
     })) });
-  }
-
-  if (url.pathname === '/api/presence' && request.method === 'POST') {
-    let body;
-    try { body = await request.json(); }
-    catch { return json({ error: 'Invalid JSON request.' }, 400); }
-    if (body.active === true) {
-      await env.DB.prepare(`
-        INSERT INTO presence(user_id, last_seen) VALUES(?, ?)
-        ON CONFLICT(user_id) DO UPDATE SET last_seen = excluded.last_seen
-      `).bind(user.id, Date.now()).run();
-    }
-    return json({ ok: true });
   }
 
   if (url.pathname === '/api/messages' && request.method === 'DELETE') {
@@ -131,18 +134,14 @@ async function handleExtraApi(request, env) {
     }
     const images = await env.DB.prepare('SELECT image_key FROM messages WHERE image_key IS NOT NULL').all();
     const deleted = await env.DB.prepare('DELETE FROM messages').run();
-    if (env.IMAGES) {
-      await Promise.allSettled(images.results.map(({ image_key }) => env.IMAGES.delete(image_key)));
-    }
+    if (env.IMAGES) await Promise.allSettled(images.results.map(({ image_key }) => env.IMAGES.delete(image_key)));
     const room = env.ROOMS.get(env.ROOMS.idFromName('main-room'));
     await room.fetch('https://room.internal/broadcast', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ type: 'refresh' })
     });
     return json({ ok: true, deleted: deleted.meta?.changes || 0 });
   }
-
   return null;
 }
 
