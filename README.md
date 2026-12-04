@@ -2,6 +2,9 @@
 
 A Cloudflare-hosted collaboration room for organizing discussion into subjects and points while chatting together in real time.
 
+![Cooperation Room demo](assets/demo.png)
+
+
 ## Product requirements
 
 - A two-panel workspace: a live subject-and-points board on the left and chat with image uploads on the right.
