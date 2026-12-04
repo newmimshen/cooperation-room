@@ -2,7 +2,7 @@
 
 A Cloudflare-hosted collaboration room for organizing discussion into subjects and points while chatting together in real time.
 
-![Cooperation Room demo](assets/demo.png)
+![Cooperation Room demo](demo.png)
 
 
 ## Product requirements
